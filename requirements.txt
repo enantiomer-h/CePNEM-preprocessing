@@ -1,0 +1,12 @@
+h5py
+ipykernel
+matplotlib
+numpy
+openpyxl
+pandas
+Pillow
+scikit-image
+scikit-learn
+scipy
+tifffile
+torch

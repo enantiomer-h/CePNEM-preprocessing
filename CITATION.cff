@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+message: "If you use this software, cite the associated article, this release, and the DANDI dataset version used."
+title: "CePNEM-preprocessing"
+type: software
+repository-code: "https://github.com/enantiomer-h/CePNEM-preprocessing"
+version: 1.0.1
+license: MIT
+authors:
+  - family-names: Huang
+    given-names: Yuxiang
+  - family-names: Iino
+    given-names: Yuichi
+  - family-names: Toyoshima
+    given-names: Yu
+preferred-citation:
+  type: article
+  title: "Synthesis of 3D Fluorescence Images Using VAE-Diffusion Models and Their Application for 3D-UNETR Neuronal Cell Identification"
+  authors:
+    - family-names: Huang
+      given-names: Yuxiang
+    - family-names: Iino
+      given-names: Yuichi
+    - family-names: Toyoshima
+      given-names: Yu

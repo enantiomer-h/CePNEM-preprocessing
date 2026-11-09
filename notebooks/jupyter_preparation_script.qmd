@@ -1,0 +1,319 @@
+---
+title: "Image preparation"
+jupyter: atanasdb-v1
+---
+
+```{python}
+import torch
+import time
+
+
+matrix_size = (10000, 10000)
+
+
+cpu_device = torch.device("cpu")
+matrix1_cpu = torch.randn(matrix_size, device=cpu_device)
+matrix2_cpu = torch.randn(matrix_size, device=cpu_device)
+
+start_time_cpu = time.time()
+result_cpu = torch.matmul(matrix1_cpu, matrix2_cpu)
+end_time_cpu = time.time()
+
+print("CPUでの計算時間:", end_time_cpu - start_time_cpu, "秒")
+
+
+if torch.cuda.is_available():
+    gpu_device = torch.device("cuda")
+    matrix1_gpu = torch.randn(matrix_size, device=gpu_device)
+    matrix2_gpu = torch.randn(matrix_size, device=gpu_device)
+
+    start_time_gpu = time.time()
+    result_gpu = torch.matmul(matrix1_gpu, matrix2_gpu)
+    torch.cuda.synchronize()
+    end_time_gpu = time.time()
+
+    print("GPUでの計算時間:", end_time_gpu - start_time_gpu, "秒")
+else:
+    print("GPUが使用可能ではありません")
+```
+
+```{python}
+import os
+import subprocess
+import glob
+from skimage import io
+
+os.sys.path.append(os.path.dirname(os.path.abspath('.')))
+from utils.h5_converter import prepare_images
+from utils.csv_generator import create_csv
+
+%env SHELL=/bin/bash
+import torch
+import torch.nn.functional as F
+from scipy import stats
+import h5py
+import matplotlib.pyplot as plt
+from PIL import Image
+import numpy as np
+import tifffile as tiff
+```
+
+```{python}
+def print_hdf5_structure(group, level=0):
+    indent = '  ' * level
+
+    for key in group.keys():
+        item = group[key]
+        if isinstance(item, h5py.Dataset):
+            print(f"{indent}- Dataset: {key} (Shape: {item.shape}, Type: {item.dtype})")
+        elif isinstance(item, h5py.Group):
+            print(f"{indent}- Group: {key}")
+            print_hdf5_structure(item, level + 1)
+```
+
+```{python}
+def next_power_of_2(x):
+    return 1 if x == 0 else 2**(x - 1).bit_length()
+
+def calculate_padding(padding_size):
+
+    if padding_size % 2 == 0:
+        return padding_size // 2, padding_size // 2
+    else:
+        return int(padding_size // 2), int(padding_size // 2 + 1)
+
+def pad_to_power_of_2(tensor):
+
+    mode_value = stats.mode(tensor.numpy().flatten())[0][0]
+
+
+    if tensor.dim() == 3:
+        D, H, W = tensor.size()
+        batch_dim = False
+    elif tensor.dim() == 5:
+        _, _, D, H, W = tensor.size()
+        batch_dim = True
+    else:
+        raise ValueError("Tensor must be 3D or 5D")
+
+    new_D = next_power_of_2(D)
+    new_H = next_power_of_2(H)
+    new_W = next_power_of_2(W)
+
+    padding_D = new_D - D
+    padding_H = new_H - H
+    padding_W = new_W - W
+
+
+    pad_W = calculate_padding(padding_W)
+    pad_H = calculate_padding(padding_H)
+    pad_D = calculate_padding(padding_D)
+
+
+    padding = (pad_W[1], pad_W[0], pad_H[1], pad_H[0], pad_D[1], pad_D[0])
+
+
+    padded_tensor = F.pad(tensor, padding, mode='constant', value=mode_value)
+
+    return padded_tensor, batch_dim
+```
+
+```{python}
+def crop_image(image, new_shape):
+    start = [(old - new) // 2 for old, new in zip(image.shape, new_shape)]
+    end = [start[i] + new_shape[i] for i in range(len(new_shape))]
+    slices = tuple(slice(start[i], end[i]) for i in range(len(new_shape)))
+    return image[slices]
+
+def process_and_save_h5_file(input_file_path, output_folder, new_shape=(128, 256, 512)):
+    with h5py.File(input_file_path, 'r') as h5file:
+        if 'data' in h5file and 'image' in h5file['data']:
+            image = h5file['data']['image'][:]
+            cropped_image = crop_image(image, new_shape)
+
+
+            output_file_path = os.path.join(output_folder, os.path.basename(input_file_path))
+
+
+            with h5py.File(output_file_path, 'w') as out_h5file:
+                out_h5file.create_group('data')
+
+                out_h5file['data'].create_dataset('image', data=cropped_image)
+
+def process_multiple_h5_files(file_paths, output_folder, new_shape=(128, 256, 512)):
+    os.makedirs(output_folder, exist_ok=True)
+    for file_path in file_paths:
+        process_and_save_h5_file(file_path, output_folder, new_shape)
+```
+
+```{python}
+def show_slices(slices, rows=5, cols=5, output_path="./Figures/tmp_slices.png"):
+    fig, axes = plt.subplots(rows, cols, figsize=(15, 15))
+    for i in range(rows):
+        for j in range(cols):
+            index = i * cols + j
+            if index < len(slices):
+                axes[i, j].imshow(slices[index], cmap="gray")
+                axes[i, j].axis('off')
+    plt.savefig(output_path)
+    plt.show()
+```
+
+```{python}
+def show_h5_slices(loaded_file, output_path):
+    with h5py.File(loaded_file, 'r') as f:
+
+        dataset = f['data/image'][:]
+
+
+        loaded_tensor = torch.tensor(dataset)
+
+
+        if loaded_tensor.dim() == 3:
+            loaded_tensor = loaded_tensor.unsqueeze(0).unsqueeze(0)
+
+
+    slices = loaded_tensor[0, 0, :, :, :]
+
+
+    num_slices = slices.shape[0]
+    step = max(1, num_slices // 25)
+    selected_slices = [slices[i] for i in range(0, num_slices, step)[:25]]
+
+    show_slices(selected_slices, 5, 5, output_path)
+```
+
+```{python}
+!pip --version
+!pip freeze > ./requirements/pip_freeze.txt
+```
+
+```{python}
+prepare_images(data_path=r'./', folders=['data_samples',], identifier='*.tif')
+```
+
+```{python}
+prepare_images(data_path=r'./Outputs/', folders=['000776',], identifier='*.tiff')
+
+file_paths = subprocess.run(["find", "./Outputs/000776/", "-name", "*.h5"], stdout=subprocess.PIPE, text=True).stdout.splitlines()
+for file_path in file_paths:
+
+    new_file_path = file_path.replace("..", ".")
+
+
+    os.rename(file_path, new_file_path)
+    print(f"Renamed '{file_path}' to '{new_file_path}'")
+```
+
+```{python}
+file_path = './Outputs/000776/sub-2022-06-14-01-SWF702_ses-20220614_behavior-channel_0.h5'
+
+with h5py.File(file_path, 'r') as file:
+
+    print("Structure of the HDF5 file:")
+    print_hdf5_structure(file)
+```
+
+```{python}
+!mkdir -p ./Inputs/images_padding
+```
+
+```{python}
+input_dir = './Outputs/000776/'
+output_dir = './Outputs/000776_padding/'
+
+
+os.makedirs(output_dir, exist_ok=True)
+
+
+for input_file in glob.glob(os.path.join(input_dir, '*.h5')):
+    output_file = os.path.join(output_dir, os.path.basename(input_file))
+
+    with h5py.File(input_file, 'r') as f:
+
+        dataset = f['data/image'][:]
+
+
+        input_tensor = torch.tensor(dataset)
+
+
+        if input_tensor.dim() == 3:
+            input_tensor = input_tensor.unsqueeze(0).unsqueeze(0)
+
+
+    padded_tensor, batch_dim = pad_to_power_of_2(input_tensor)
+
+    print(f"Original shape: {input_tensor.shape}")
+    print(f"Padded shape: {padded_tensor.shape}")
+
+
+    with h5py.File(output_file, 'w') as f_out:
+        if batch_dim:
+            f_out.create_dataset('data/image', data=padded_tensor.numpy())
+        else:
+            f_out.create_dataset('data/image', data=padded_tensor.squeeze(0).squeeze(0).numpy())
+
+    print(f"Padded dataset saved to {output_file}")
+```
+
+```{python}
+file_path = './Outputs/000776_padding/sub-2022-06-14-01-SWF702_ses-20220614_behavior-channel_0.h5'
+with h5py.File(file_path, 'r') as file:
+
+    print("Structure of the HDF5 file:")
+    print_hdf5_structure(file)
+show_h5_slices(loaded_file = './Outputs/000776_padding/sub-2022-06-14-01-SWF702_ses-20220614_behavior-channel_0.h5', output_path = './Figures/sub-2022-06-14-01-SWF702_ses-20220614_behavior-channel_0-padding-slices.png')
+```
+
+```{python}
+def reshape_hdf5_files(file_paths, reshape_size=(256, 128, 64)):
+    for file_path in file_paths:
+
+        with h5py.File(file_path, 'r+') as f:
+
+            data = f['data/image'][:]
+
+            reshaped_data = data.reshape(reshape_size)
+
+            del f['data/image']
+
+            f.create_dataset('data/image', data=reshaped_data)
+        print(f"Data reshaped and saved successfully for file: {file_path}")
+```
+
+```{python}
+input_list = []
+input_dir = "./Outputs/000776_padding"
+for input_file in glob.glob(os.path.join(input_dir, '*.h5')):
+    input_list.append(input_file)
+for file_path in input_list:
+    with h5py.File(file_path, 'r') as file:
+
+        print(f"Structure of the HDF5 file {file_path}:")
+        print_hdf5_structure(file)
+```
+
+```{python}
+import re
+from collections import Counter
+
+file_path = './Outputs/original-padding-results.txt'
+
+shape_pattern = re.compile(r'Shape: \((.*?)\)')
+
+shape_counter = Counter()
+
+with open(file_path, 'r') as file:
+    for line in file:
+
+        matches = shape_pattern.findall(line)
+
+        shape_counter.update(matches)
+
+for shape, count in shape_counter.items():
+    print(f"Shape: {shape}, Frequency: {count}")
+```
+
+```{python}
+reshape_hdf5_files(input_list, (256, 128, 64))
+```

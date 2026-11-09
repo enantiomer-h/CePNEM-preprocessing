@@ -1,0 +1,35 @@
+# Singularity containers (build from .def files)
+Images/*.sif
+
+# Data directories
+Outputs/
+Inputs/
+
+# Large data files
+*.h5
+
+# User-specific directories
+.cache/
+.ipython/
+.jupyter/
+.local/
+.npm/
+.config/
+
+# Archive directories
+**/archive/
+
+# Python
+__pycache__/
+*.pyc
+
+### Generated notebooks and local tooling
+.quarto/
+*.html
+*.pdf
+*.ipynb
+.claude/
+.DS_Store
+*.log
+*.out
+*.err

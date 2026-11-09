@@ -1,0 +1,7 @@
+project:
+  type: default
+  execute-dir: project
+  render:
+    - notebooks/*.qmd
+
+jupyter: atanasdb-v1

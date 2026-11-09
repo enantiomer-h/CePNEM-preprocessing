@@ -1,0 +1,233 @@
+---
+title: "NWB image inspection"
+author: Yuxiang Huang
+date: 2023-12-07
+format:
+  pdf:
+    header-includes: |
+      \usepackage{xcolor}
+      \usepackage{fvextra}
+      \DefineVerbatimEnvironment{Highlighting}{Verbatim}{breaklines,commandchars=\\\{\}}
+    fig-pos: "H"
+toc: true
+pdf-engine: xelatex
+documentclass: bxjsarticle
+classoption: xelatex,ja=standard
+editor: visual
+indent: true
+# bibliography: references.bib
+---
+
+```{python}
+%env SHELL=/bin/bash
+!ls AtanasDB/000776/sub-2022-06-14-01-SWF702/sub-2022-06-14-01-SWF702_ses-20220614_behavior+image+ophys.nwb
+```
+
+```{python}
+import h5py
+
+def print_structure(name, obj):
+    if isinstance(obj, h5py.Group):
+        print(f"Group: {name}")
+    elif isinstance(obj, h5py.Dataset):
+        print(f"Dataset: {name}, shape: {obj.shape}, dtype: {obj.dtype}")
+
+def inspect_hdf5_file(file_path):
+    with h5py.File(file_path, 'r') as file:
+        file.visititems(print_structure)
+
+
+inspect_hdf5_file('AtanasDB/000776/sub-2022-06-14-01-SWF702/sub-2022-06-14-01-SWF702_ses-20220614_behavior+image+ophys.nwb')
+inspect_hdf5_file('./001075/sub-0/sub-0_ses-20210824-104000_desc-imaging_ophys+ogen.nwb')
+```
+
+```{python}
+import h5py
+import numpy as np
+import matplotlib.pyplot as plt
+
+
+file_path = 'AtanasDB/000776/sub-2022-06-14-01-SWF702/sub-2022-06-14-01-SWF702_ses-20220614_behavior+image+ophys.nwb'
+
+
+with h5py.File(file_path, 'r') as f:
+
+    data = f['acquisition/NeuroPALImageRaw/data'][:,:,:,1]
+
+
+    print("Shape of the data:", data.shape)
+
+
+    if data.dtype.kind == 'f':
+
+        data = (data - data.min()) / (data.max() - data.min())
+    else:
+
+        data = data.astype(np.uint8)
+
+
+    num_slices_to_preview = 12
+    fig, axes = plt.subplots(3, 4, figsize=(15, 10))
+    for i in range(num_slices_to_preview):
+
+        slice_idx = i
+        slice_image = data[slice_idx]
+
+        ax = axes[i // 4, i % 4]
+        ax.imshow(slice_image, cmap='gray')
+        ax.axis('off')
+        ax.set_title(f'Slice {slice_idx + 1}')
+    plt.tight_layout()
+    plt.show()
+```
+
+```{python}
+import h5py
+import numpy as np
+import matplotlib.pyplot as plt
+
+
+file_path = './001075/sub-0/sub-0_ses-20210824-104000_desc-imaging_ophys+ogen.nwb'
+
+
+with h5py.File(file_path, 'r') as f:
+
+    data = f['acquisition/NeuroPALImaging/data'][:,0,:,:]
+
+
+    print("Shape of the data:", data.shape)
+
+
+    if data.dtype.kind == 'f':
+
+        data = (data - data.min()) / (data.max() - data.min())
+    else:
+
+        data = data.astype(np.uint8)
+
+
+    num_slices_to_preview = 12
+    fig, axes = plt.subplots(3, 4, figsize=(15, 10))
+    for i in range(num_slices_to_preview):
+
+        slice_idx = i
+        slice_image = data[slice_idx]
+
+        ax = axes[i // 4, i % 4]
+        ax.imshow(slice_image, cmap='gray')
+        ax.axis('off')
+        ax.set_title(f'Slice {slice_idx + 1}')
+    plt.tight_layout()
+    plt.show()
+```
+
+```{python}
+import h5py
+import tifffile
+import numpy as np
+
+file_path = 'AtanasDB/000776/sub-2022-06-14-01-SWF702/sub-2022-06-14-01-SWF702_ses-20220614_behavior+image+ophys.nwb'
+with h5py.File(file_path, 'r') as f:
+
+    for i in range(3):
+
+        data = f['acquisition/NeuroPALImageRaw/data'][:, :, :, i]
+
+
+        if data.dtype.kind == 'f':
+
+            data = (data - data.min()) / (data.max() - data.min())
+
+            data = (data * np.iinfo(np.uint64).max).astype(np.uint64)
+        else:
+
+            data = data.astype(np.uint64)
+
+
+        tifffile.imwrite(f'./Outputs/000776_channel_{i}.tiff', data)
+
+print("All channels have been saved as TIFF files.")
+```
+
+```{python}
+import h5py
+import tifffile
+import numpy as np
+def save_channels_as_tiff(file_path, sample_id):
+
+    with h5py.File(file_path, 'r') as f:
+
+        for i in range(3):
+
+            data = f['acquisition/NeuroPALImageRaw/data'][:, :, :, i]
+
+            if data.dtype.kind == 'f':
+
+                data = (data - data.min()) / (data.max() - data.min())
+
+                data = (data * np.iinfo(np.uint64).max).astype(np.uint64)
+            else:
+
+                data = data.astype(np.uint64)
+
+
+            tifffile.imwrite(f'./Outputs/000776/{sample_id}-channel_{i}.tiff', data)
+    print("All channels have been saved as TIFF files.")
+
+file_paths = !find AtanasDB/000776 -name "*.nwb"
+for file_path in file_paths:
+    sample_id = file_path.split("/")[-1].split("+")[0]
+    save_channels_as_tiff(file_path, sample_id)
+```
+
+```{python}
+import h5py
+import tifffile
+import numpy as np
+file_path = './001075/sub-0/sub-0_ses-20210824-104000_desc-imaging_ophys+ogen.nwb'
+with h5py.File(file_path, 'r') as f:
+
+    for i in range(4):
+
+        data = f['acquisition/NeuroPALImaging/data'][:,0,:,:]
+
+
+        if data.dtype.kind == 'f':
+
+            data = (data - data.min()) / (data.max() - data.min())
+            data = (data * 255).astype(np.uint8)
+
+        else:
+
+            data = data.astype(np.uint8)
+
+
+        tifffile.imwrite(f'./Outputs/001075_channel_{i}.tiff', data)
+print("All channels have been saved as TIFF files.")
+```
+
+```{python}
+import h5py
+import tifffile
+import numpy as np
+
+file_path = './001075/sub-0/sub-0_ses-20210824-104000_desc-imaging_ophys+ogen.nwb'
+with h5py.File(file_path, 'r') as f:
+
+    for i in range(4):
+
+        data = f['acquisition/NeuroPALImaging/data'][:,0,:,:]
+
+
+        if data.dtype.kind == 'f':
+
+            data = (data - data.min()) / (data.max() - data.min())
+            data = (data * np.iinfo(np.uint16).max).astype(np.uint16)
+        else:
+
+            data = data.astype(np.uint16)
+
+
+        tifffile.imwrite(f'./Outputs/001075_channel_{i}.tiff', data)
+print("All channels have been saved as TIFF files.")
+```

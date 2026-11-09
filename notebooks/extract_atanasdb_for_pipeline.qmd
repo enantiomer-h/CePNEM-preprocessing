@@ -1,0 +1,836 @@
+---
+title: "Extract AtanasDB/000776 Dataset for NeuronID Pipeline"
+author: Yuxiang Huang
+date: 2024-12-30
+format:
+  html:
+    code-fold: true
+    toc: true
+  pdf:
+    header-includes: |
+      \usepackage{xcolor}
+      \usepackage{fvextra}
+      \DefineVerbatimEnvironment{Highlighting}{Verbatim}{breaklines,commandchars=\\\{\}}
+    fig-pos: "H"
+toc: true
+pdf-engine: xelatex
+documentclass: bxjsarticle
+classoption: xelatex,ja=standard
+editor: visual
+indent: true
+---
+
+```{python}
+%env SHELL=/bin/bash
+import sys
+import os
+import glob
+import h5py
+import numpy as np
+import pandas as pd
+from pathlib import Path
+
+
+PROJECT_ROOT = Path(os.environ.get('ATANASDB_PROJECT_ROOT', '.')).resolve()
+ATANASDB_PATH = Path(os.environ.get('ATANASDB_ROOT', PROJECT_ROOT / 'Inputs' / 'AtanasDB' / '000776'))
+OUTPUT_DIR = Path(os.environ.get('ATANASDB_OUTPUT_DIR', PROJECT_ROOT / 'Outputs'))
+
+
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
+print(f"Project root: {PROJECT_ROOT}")
+print(f"AtanasDB path: {ATANASDB_PATH}")
+print(f"Output directory: {OUTPUT_DIR}")
+```
+
+```{python}
+nwb_files = sorted(glob.glob(str(ATANASDB_PATH / '*' / '*.nwb')))
+print(f"Found {len(nwb_files)} NWB files:\n")
+
+for i, f in enumerate(nwb_files):
+    print(f"{i+1:2d}. {Path(f).parent.name}/{Path(f).name}")
+```
+
+```{python}
+sample_file = nwb_files[0]
+print(f"Inspecting: {Path(sample_file).name}\n")
+
+def print_h5_structure(name, obj, indent=0):
+
+    prefix = "  " * indent
+    if isinstance(obj, h5py.Group):
+        print(f"{prefix}Group: {name}")
+    elif isinstance(obj, h5py.Dataset):
+        print(f"{prefix}Dataset: {name}, shape: {obj.shape}, dtype: {obj.dtype}")
+
+with h5py.File(sample_file, 'r') as f:
+
+    print("=== NeuroPAL Image Data ===")
+    if 'acquisition/NeuroPALImageRaw/data' in f:
+        data = f['acquisition/NeuroPALImageRaw/data']
+        print(f"  Shape: {data.shape}, dtype: {data.dtype}")
+
+    print("\n=== NeuroPAL Segmentation ===")
+    seg_path = 'processing/NeuroPAL/NeuroPALSegmentation/NeuroPALNeurons'
+    if seg_path in f:
+        grp = f[seg_path]
+        print(f"  ID_labels: {grp['ID_labels'].shape}")
+        print(f"  voxel_mask: {grp['voxel_mask'].shape}, dtype: {grp['voxel_mask'].dtype}")
+        print(f"  voxel_mask fields: {grp['voxel_mask'].dtype.names}")
+
+    print("\n=== Grid Spacing ===")
+    grid_path = 'general/optophysiology/NeuroPALImVol/grid_spacing'
+    if grid_path in f:
+        grid_spacing = f[grid_path][:]
+        print(f"  Grid spacing (um): {grid_spacing}")
+```
+
+```{python}
+def extract_neuron_data_from_nwb(nwb_path):
+
+    with h5py.File(nwb_path, 'r') as f:
+
+        sample_id = Path(nwb_path).parent.name
+
+
+        grid_spacing = f['general/optophysiology/NeuroPALImVol/grid_spacing'][:]
+
+
+        seg_path = 'processing/NeuroPAL/NeuroPALSegmentation/NeuroPALNeurons'
+        id_labels = f[f'{seg_path}/ID_labels'][:]
+        voxel_mask = f[f'{seg_path}/voxel_mask'][:]
+
+
+        roi_path = 'processing/NeuroPAL/NeuroPALSegmentation/NeuronSegmentationROIs'
+        image_mask = f[f'{roi_path}/image_mask'][:]
+
+
+        if image_mask.ndim == 4:
+            image_mask = image_mask[0]
+
+
+        neuron_ids = []
+        unnamed_count = 0
+        for label in id_labels:
+            name = label.decode('utf-8') if isinstance(label, bytes) else str(label)
+            name = name.strip()
+            if name == '' or name == 'nan':
+                unnamed_count += 1
+                name = f'UNNAMED_{unnamed_count:03d}'
+            neuron_ids.append(name)
+
+
+        x_voxel = voxel_mask['x'].astype(np.float64)
+        y_voxel = voxel_mask['y'].astype(np.float64)
+        z_voxel = voxel_mask['z'].astype(np.float64)
+        weight = voxel_mask['weight'].astype(np.float64)
+
+        x_um = x_voxel * grid_spacing[0]
+        y_um = y_voxel * grid_spacing[1]
+        z_um = z_voxel * grid_spacing[2]
+
+
+        voxel_clouds = {}
+        for i in range(len(neuron_ids)):
+            cx = int(voxel_mask[i]['x'])
+            cy = int(voxel_mask[i]['y'])
+            cz = int(voxel_mask[i]['z'])
+
+
+            if (0 <= cx < image_mask.shape[0] and
+                0 <= cy < image_mask.shape[1] and
+                0 <= cz < image_mask.shape[2]):
+                mask_id = image_mask[cx, cy, cz]
+
+
+                if mask_id > 0:
+
+
+                    x_coords, y_coords, z_coords = np.where(image_mask == mask_id)
+                    voxel_clouds[i] = np.column_stack([x_coords, y_coords, z_coords])
+                else:
+
+                    voxel_clouds[i] = np.array([[cx, cy, cz]])
+            else:
+
+                voxel_clouds[i] = np.array([[cx, cy, cz]])
+
+
+        image_data = f['acquisition/NeuroPALImageRaw/data'][:]
+        pi_k = np.zeros(len(neuron_ids))
+
+        for i, (x, y, z) in enumerate(zip(x_voxel.astype(int), y_voxel.astype(int), z_voxel.astype(int))):
+
+            x = min(x, image_data.shape[0] - 1)
+            y = min(y, image_data.shape[1] - 1)
+            z = min(z, image_data.shape[2] - 1)
+
+            pi_k[i] = np.mean(image_data[x, y, z, :])
+
+
+        if pi_k.max() > 0:
+            pi_k = pi_k / pi_k.max()
+
+        return {
+            'sample_id': sample_id,
+            'neuron_ids': neuron_ids,
+            'x_um': x_um,
+            'y_um': y_um,
+            'z_um': z_um,
+            'weight': weight,
+            'pi_k': pi_k,
+            'grid_spacing': grid_spacing,
+            'x_voxel': x_voxel,
+            'y_voxel': y_voxel,
+            'z_voxel': z_voxel,
+            'voxel_clouds': voxel_clouds
+        }
+
+
+sample_data = extract_neuron_data_from_nwb(nwb_files[0])
+print(f"Sample ID: {sample_data['sample_id']}")
+print(f"Number of neurons: {len(sample_data['neuron_ids'])}")
+print(f"Grid spacing: {sample_data['grid_spacing']} um")
+print(f"\nFirst 10 neurons (voxel coordinates and cloud sizes):")
+for i in range(min(10, len(sample_data['neuron_ids']))):
+    voxel_count = len(sample_data['voxel_clouds'].get(i, []))
+    print(f"  {sample_data['neuron_ids'][i]:10s}: centroid=({sample_data['x_voxel'][i]:5.0f}, "
+          f"{sample_data['y_voxel'][i]:5.0f}, {sample_data['z_voxel'][i]:5.0f}), "
+          f"voxels={voxel_count:4d}, pi_k={sample_data['pi_k'][i]:.4f}")
+```
+
+```{python}
+def compute_sigma_from_voxel_cloud(voxel_positions, default_sigma=1.0):
+
+    if len(voxel_positions) < 2:
+
+        variance = default_sigma ** 2
+        return {
+            'sigma(1)': variance, 'sigma(2)': 0.0, 'sigma(3)': 0.0,
+            'sigma(4)': variance, 'sigma(5)': 0.0, 'sigma(6)': variance
+        }
+
+
+    cov_matrix = np.cov(voxel_positions, rowvar=False)
+
+    cov_matrix = cov_matrix + np.eye(3) * 1e-6
+
+    return {
+        'sigma(1)': cov_matrix[0, 0],
+        'sigma(2)': cov_matrix[0, 1],
+        'sigma(3)': cov_matrix[0, 2],
+        'sigma(4)': cov_matrix[1, 1],
+        'sigma(5)': cov_matrix[1, 2],
+        'sigma(6)': cov_matrix[2, 2],
+    }
+
+def estimate_covariance_single_voxel(grid_spacing, default_sigma=1.0):
+
+    variance = default_sigma ** 2
+    sigma11 = variance
+    sigma22 = variance
+    sigma33 = variance
+    sigma12 = 0.0
+    sigma13 = 0.0
+    sigma23 = 0.0
+
+    return {
+        'sigma(1)': sigma11,
+        'sigma(2)': sigma12,
+        'sigma(3)': sigma13,
+        'sigma(4)': sigma22,
+        'sigma(5)': sigma23,
+        'sigma(6)': sigma33
+    }
+
+def estimate_covariance_from_voxels(voxel_positions, voxel_weights=None):
+
+    if voxel_positions.shape[0] == 1:
+
+        return None
+
+    if voxel_weights is None:
+        voxel_weights = np.ones(voxel_positions.shape[0])
+
+
+    weights = voxel_weights / voxel_weights.sum()
+
+
+    mean = np.average(voxel_positions, axis=0, weights=weights)
+
+
+    centered = voxel_positions - mean
+    cov_matrix = np.zeros((3, 3))
+    for i in range(voxel_positions.shape[0]):
+        cov_matrix += weights[i] * np.outer(centered[i], centered[i])
+
+    cov_matrix += np.eye(3) * 1e-6
+
+
+    return {
+        'sigma(1)': cov_matrix[0, 0],
+        'sigma(2)': cov_matrix[0, 1],
+        'sigma(3)': cov_matrix[0, 2],
+        'sigma(4)': cov_matrix[1, 1],
+        'sigma(5)': cov_matrix[1, 2],
+        'sigma(6)': cov_matrix[2, 2]
+    }
+
+
+test_cov = estimate_covariance_single_voxel([0.54, 0.54, 0.54])
+print("Single voxel covariance (isotropic):")
+for k, v in test_cov.items():
+    print(f"  {k}: {v:.6f}")
+```
+
+```{python}
+def process_all_nwb_files(nwb_files):
+
+    all_data = {}
+
+    for i, nwb_path in enumerate(nwb_files):
+        print(f"Processing {i+1}/{len(nwb_files)}: {Path(nwb_path).parent.name}...")
+
+        try:
+            data = extract_neuron_data_from_nwb(nwb_path)
+
+            df = pd.DataFrame({
+                'neuron_id': data['neuron_ids'],
+                'x_raw': data['x_voxel'],
+                'y_raw': data['y_voxel'],
+                'z_raw': data['z_voxel'],
+                'pi_k': data['pi_k']
+            })
+
+
+            for sigma_key in ['sigma(1)', 'sigma(2)', 'sigma(3)', 'sigma(4)', 'sigma(5)', 'sigma(6)']:
+                df[sigma_key] = np.nan
+
+
+            voxel_clouds = data['voxel_clouds']
+            voxel_counts = []
+            for idx in range(len(df)):
+                if idx in voxel_clouds:
+                    voxel_cloud = voxel_clouds[idx]
+                    sigma_vals = compute_sigma_from_voxel_cloud(voxel_cloud)
+                    for key, val in sigma_vals.items():
+                        df.loc[idx, key] = val
+                    voxel_counts.append(len(voxel_cloud))
+                else:
+
+                    cov = estimate_covariance_single_voxel(data['grid_spacing'])
+                    for key, val in cov.items():
+                        df.loc[idx, key] = val
+                    voxel_counts.append(1)
+
+            all_data[data['sample_id']] = df
+
+
+            named_count = sum(1 for n in data['neuron_ids'] if not n.startswith('UNNAMED'))
+            avg_voxels = np.mean(voxel_counts) if voxel_counts else 0
+            print(f"  Neurons: {len(df)}, Named: {named_count}, Avg voxels/neuron: {avg_voxels:.1f}")
+
+        except Exception as e:
+            print(f"  Error processing {nwb_path}: {e}")
+
+    return all_data
+
+
+print("Processing all NWB files...\n")
+all_neuron_data = process_all_nwb_files(nwb_files)
+print(f"\nSuccessfully processed {len(all_neuron_data)} samples")
+```
+
+```{python}
+sample_key = list(all_neuron_data.keys())[0]
+print(f"Sample: {sample_key}")
+print(f"Neurons: {len(all_neuron_data[sample_key])}")
+print(f"\nDataFrame head:")
+print(all_neuron_data[sample_key].head(10).to_string())
+print(f"\nDataFrame columns: {list(all_neuron_data[sample_key].columns)}")
+```
+
+```{python}
+from sklearn.decomposition import PCA
+
+def apply_pca_per_sample(all_data):
+
+    transformed_data = {}
+
+    for sample_id, df in all_data.items():
+
+        coords = df[['x_raw', 'y_raw', 'z_raw']].values
+
+
+        valid_mask = ~np.isnan(coords).any(axis=1)
+        valid_coords = coords[valid_mask]
+
+
+        df_copy = df.copy()
+        df_copy['x_pca'] = np.nan
+        df_copy['y_pca'] = np.nan
+        df_copy['z_pca'] = np.nan
+
+        if len(valid_coords) < 3:
+
+            print(f"  {sample_id}: skipped PCA ({len(valid_coords)} valid points)")
+            transformed_data[sample_id] = df_copy
+            continue
+
+
+        pca = PCA(n_components=3)
+        valid_pca = pca.fit_transform(valid_coords)
+
+
+        df_copy.loc[valid_mask, 'x_pca'] = valid_pca[:, 0]
+        df_copy.loc[valid_mask, 'y_pca'] = valid_pca[:, 1]
+        df_copy.loc[valid_mask, 'z_pca'] = valid_pca[:, 2]
+
+        transformed_data[sample_id] = df_copy
+
+    return transformed_data
+
+
+print("Applying PCA transformation (per-sample)...")
+all_data_with_pca = apply_pca_per_sample(all_neuron_data)
+
+
+sample_key = list(all_data_with_pca.keys())[0]
+print(f"\nSample: {sample_key}")
+print(all_data_with_pca[sample_key][['neuron_id', 'x_raw', 'y_raw', 'z_raw', 'x_pca', 'y_pca', 'z_pca']].head(10).to_string())
+```
+
+```{python}
+def cov_to_sigma(cov_matrix):
+
+    return {
+        'sigma(1)': cov_matrix[0, 0],
+        'sigma(2)': cov_matrix[0, 1],
+        'sigma(3)': cov_matrix[0, 2],
+        'sigma(4)': cov_matrix[1, 1],
+        'sigma(5)': cov_matrix[1, 2],
+        'sigma(6)': cov_matrix[2, 2],
+    }
+
+def calculate_cross_sample_covariance(all_data, min_samples=4, outlier_threshold=3.0):
+
+    import logging
+
+
+    all_neuron_ids = set()
+    for df in all_data.values():
+        for neuron_id in df['neuron_id']:
+            if not neuron_id.startswith('UNNAMED'):
+                all_neuron_ids.add(neuron_id)
+    all_neuron_ids = sorted(list(all_neuron_ids))
+
+
+    position_table = {}
+    for neuron_id in all_neuron_ids:
+        positions = []
+        for sample_id, df in all_data.items():
+            row = df[df['neuron_id'] == neuron_id]
+            if len(row) == 1:
+                x_pca = row['x_pca'].values[0]
+                y_pca = row['y_pca'].values[0]
+                z_pca = row['z_pca'].values[0]
+
+                if not (np.isnan(x_pca) or np.isnan(y_pca) or np.isnan(z_pca)):
+                    positions.append([x_pca, y_pca, z_pca])
+        position_table[neuron_id] = np.array(positions) if positions else None
+
+
+    covariance_dict = {}
+    valid_covariances = []
+    total_outliers_removed = 0
+
+    for neuron_id, positions in position_table.items():
+        if positions is not None and len(positions) >= min_samples:
+
+            median = np.median(positions, axis=0)
+            mad = np.median(np.abs(positions - median), axis=0)
+
+            mad_scaled = mad * 1.4826
+
+
+            distances = np.abs(positions - median) / (mad_scaled + 1e-6)
+            is_inlier = np.all(distances < outlier_threshold, axis=1)
+
+            n_outliers = len(positions) - is_inlier.sum()
+            if n_outliers > 0:
+                total_outliers_removed += n_outliers
+                logging.info(f"  {neuron_id}: removed {n_outliers} outlier(s) from {len(positions)} samples")
+
+            if is_inlier.sum() >= min_samples:
+
+                clean_positions = positions[is_inlier]
+                cov_matrix = np.cov(clean_positions, rowvar=False)
+            else:
+
+                cov_matrix = np.cov(positions, rowvar=False)
+
+            covariance_dict[neuron_id] = cov_matrix
+            valid_covariances.append(cov_matrix)
+
+
+    if valid_covariances:
+        median_cov = np.median(np.stack(valid_covariances), axis=0)
+    else:
+
+        median_cov = np.eye(3)
+
+
+    for neuron_id in all_neuron_ids:
+        if neuron_id not in covariance_dict:
+            covariance_dict[neuron_id] = median_cov
+
+
+    n_direct = sum(1 for nid in all_neuron_ids if position_table.get(nid) is not None
+                   and len(position_table[nid]) >= min_samples)
+    n_median = len(all_neuron_ids) - n_direct
+
+    print(f"Cross-sample covariance calculation:")
+    print(f"  Total named neurons: {len(all_neuron_ids)}")
+    print(f"  Direct covariance (>={min_samples} samples): {n_direct}")
+    print(f"  Using median covariance: {n_median}")
+    print(f"  Outliers removed (MAD threshold={outlier_threshold}): {total_outliers_removed}")
+
+    return covariance_dict
+
+def update_sigma_values(all_data, covariance_dict):
+
+    for sample_id, df in all_data.items():
+        for idx, row in df.iterrows():
+            neuron_id = row['neuron_id']
+            if neuron_id in covariance_dict and not neuron_id.startswith('UNNAMED'):
+                sigma_vals = cov_to_sigma(covariance_dict[neuron_id])
+                for key, val in sigma_vals.items():
+                    df.loc[idx, key] = val
+    return all_data
+
+
+print(f"\nVoxel-based sigma values for sample '{sample_key}':")
+print(all_data_with_pca[sample_key][['neuron_id', 'sigma(1)', 'sigma(2)', 'sigma(3)', 'sigma(4)', 'sigma(5)', 'sigma(6)']].head(10).to_string())
+```
+
+```{python}
+ORIGINAL_PIPELINE_FILE = os.environ.get(
+    'NEURONID_REFERENCE_XLSX', 'Inputs/summarize_181013_modified.xlsx'
+)
+
+print("Loading standard structure from original pipeline file...")
+orig_df = pd.read_excel(ORIGINAL_PIPELINE_FILE, sheet_name='x_pca')
+
+
+PADDING_IDS = orig_df.iloc[:526, 0].tolist()
+STANDARD_NEURON_IDS = orig_df.iloc[526:, 0].tolist()
+
+print(f"Loaded {len(PADDING_IDS)} padding rows + {len(STANDARD_NEURON_IDS)} neuron rows = {len(PADDING_IDS) + len(STANDARD_NEURON_IDS)} total")
+print(f"Sample padding IDs: {PADDING_IDS[:5]}...{PADDING_IDS[-5:]}")
+print(f"Sample neuron IDs: {STANDARD_NEURON_IDS[:5]}...{STANDARD_NEURON_IDS[-5:]}")
+```
+
+```{python}
+def get_all_neuron_ids(all_data, include_unnamed=False):
+
+    all_ids = set()
+    for df in all_data.values():
+        for neuron_id in df['neuron_id']:
+            if include_unnamed or not neuron_id.startswith('UNNAMED'):
+                all_ids.add(neuron_id)
+    return sorted(list(all_ids))
+
+def format_for_pipeline(all_data, coord_type='pca', include_unnamed=False):
+
+
+    our_neuron_ids = get_all_neuron_ids(all_data, include_unnamed=include_unnamed)
+    sample_ids = list(all_data.keys())
+
+    print(f"Our extracted neurons: {len(our_neuron_ids)}")
+    print(f"Standard neuron list: {len(STANDARD_NEURON_IDS)}")
+    print(f"Neurons we have that are in standard list: {len(set(our_neuron_ids) & set(STANDARD_NEURON_IDS))}")
+
+
+    if coord_type == 'pca':
+        coord_cols = ['x_pca', 'y_pca', 'z_pca']
+    else:
+        coord_cols = ['x_raw', 'y_raw', 'z_raw']
+
+
+    col_mapping = {
+        'x_pca': 'x_pca', 'y_pca': 'y_pca', 'z_pca': 'z_pca',
+        'x_raw': 'x_pca', 'y_raw': 'y_pca', 'z_raw': 'z_pca',
+        'pi_k': 'pi_k',
+        'sigma(1)': 'sigma(1)', 'sigma(2)': 'sigma(2)', 'sigma(3)': 'sigma(3)',
+        'sigma(4)': 'sigma(4)', 'sigma(5)': 'sigma(5)', 'sigma(6)': 'sigma(6)'
+    }
+
+    attributes = coord_cols + ['pi_k', 'sigma(1)', 'sigma(2)', 'sigma(3)',
+                               'sigma(4)', 'sigma(5)', 'sigma(6)']
+
+    sheets = {}
+    for attr in attributes:
+        sheet_name = col_mapping[attr]
+
+
+        all_row_ids = PADDING_IDS + STANDARD_NEURON_IDS
+        result_df = pd.DataFrame(index=range(870), columns=['neuron_id'] + sample_ids)
+
+
+        result_df['neuron_id'] = all_row_ids
+
+
+        for sample_id in sample_ids:
+            result_df[sample_id] = np.nan
+
+
+        for sample_id in sample_ids:
+            sample_df = all_data[sample_id]
+            for _, row in sample_df.iterrows():
+                neuron_id = row['neuron_id']
+
+                if neuron_id in STANDARD_NEURON_IDS:
+                    row_idx = 526 + STANDARD_NEURON_IDS.index(neuron_id)
+                    result_df.loc[row_idx, sample_id] = row[attr]
+
+        sheets[sheet_name] = result_df
+
+    return sheets
+
+
+print("Formatting data for pipeline (PCA coordinates)...")
+sheets_pca = format_for_pipeline(all_data_with_pca, coord_type='pca', include_unnamed=False)
+
+print("\nFormatting data for pipeline (raw coordinates)...")
+sheets_raw = format_for_pipeline(all_data_with_pca, coord_type='raw', include_unnamed=False)
+
+print(f"\nSheets created: {list(sheets_pca.keys())}")
+print(f"Total rows per sheet: {len(sheets_pca['x_pca'])} (expected: 870)")
+print(f"Total columns per sheet: {len(sheets_pca['x_pca'].columns)} (1 ID col + {len(sheets_pca['x_pca'].columns)-1} samples)")
+```
+
+```{python}
+def save_to_excel(sheets, output_path):
+
+    with pd.ExcelWriter(output_path, engine='openpyxl') as writer:
+        for sheet_name, df in sheets.items():
+
+            df.to_excel(writer, sheet_name=sheet_name, index=False)
+    print(f"Saved to: {output_path}")
+
+
+    verify_df = pd.read_excel(output_path, sheet_name=list(sheets.keys())[0])
+    print(f"  Rows: {len(verify_df)} (expected: 870)")
+    print(f"  First column: {verify_df.columns[0]}")
+
+
+pca_output_path = OUTPUT_DIR / 'atanasdb_000776_neuronID.xlsx'
+save_to_excel(sheets_pca, pca_output_path)
+
+
+raw_output_path = OUTPUT_DIR / 'atanasdb_000776_raw_coords.xlsx'
+save_to_excel(sheets_raw, raw_output_path)
+
+print(f"\nOutput files:")
+print(f"  PCA coordinates: {pca_output_path}")
+print(f"  Raw coordinates: {raw_output_path}")
+```
+
+```{python}
+import pickle
+
+
+pickle_path = OUTPUT_DIR / 'atanasdb_000776_extracted_data.pkl'
+with open(pickle_path, 'wb') as f:
+    pickle.dump({
+        'all_data_with_pca': all_data_with_pca,
+        'nwb_files': nwb_files
+    }, f)
+print(f"Saved intermediate data to: {pickle_path}")
+```
+
+```{python}
+import matplotlib
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt
+
+
+fig, axes = plt.subplots(2, 3, figsize=(15, 10))
+
+
+for i, (coord, label) in enumerate([('x_raw', 'X (um)'), ('y_raw', 'Y (um)'), ('z_raw', 'Z (um)')]):
+    ax = axes[0, i]
+    all_vals = []
+    for df in all_data_with_pca.values():
+        all_vals.extend(df[coord].dropna().tolist())
+    ax.hist(all_vals, bins=50, edgecolor='black', alpha=0.7)
+    ax.set_xlabel(label)
+    ax.set_ylabel('Count')
+    ax.set_title(f'Distribution of {label}')
+
+
+for i, (coord, label) in enumerate([('x_pca', 'PC1'), ('y_pca', 'PC2'), ('z_pca', 'PC3')]):
+    ax = axes[1, i]
+    all_vals = []
+    for df in all_data_with_pca.values():
+        all_vals.extend(df[coord].dropna().tolist())
+    ax.hist(all_vals, bins=50, edgecolor='black', alpha=0.7, color='orange')
+    ax.set_xlabel(label)
+    ax.set_ylabel('Count')
+    ax.set_title(f'Distribution of {label}')
+
+plt.tight_layout()
+plt.savefig(OUTPUT_DIR / 'coordinate_distributions.png', dpi=150)
+print(f"Saved: {OUTPUT_DIR / 'coordinate_distributions.png'}")
+plt.close()
+```
+
+```{python}
+from mpl_toolkits.mplot3d import Axes3D
+
+fig = plt.figure(figsize=(15, 6))
+
+
+ax1 = fig.add_subplot(121, projection='3d')
+for sample_id, df in list(all_data_with_pca.items())[:5]:
+    ax1.scatter(df['x_raw'], df['y_raw'], df['z_raw'], alpha=0.5, s=10, label=sample_id[:20])
+ax1.set_xlabel('X (um)')
+ax1.set_ylabel('Y (um)')
+ax1.set_zlabel('Z (um)')
+ax1.set_title('Raw Coordinates (First 5 Samples)')
+
+
+ax2 = fig.add_subplot(122, projection='3d')
+for sample_id, df in list(all_data_with_pca.items())[:5]:
+    ax2.scatter(df['x_pca'], df['y_pca'], df['z_pca'], alpha=0.5, s=10, label=sample_id[:20])
+ax2.set_xlabel('PC1')
+ax2.set_ylabel('PC2')
+ax2.set_zlabel('PC3')
+ax2.set_title('PCA Coordinates (First 5 Samples)')
+
+plt.tight_layout()
+plt.savefig(OUTPUT_DIR / 'neuron_positions_3d.png', dpi=150)
+print(f"Saved: {OUTPUT_DIR / 'neuron_positions_3d.png'}")
+plt.close()
+```
+
+```{python}
+print("=== Summary Statistics ===\n")
+
+
+neuron_counts = {sample_id: len(df) for sample_id, df in all_data_with_pca.items()}
+named_counts = {sample_id: sum(1 for n in df['neuron_id'] if not n.startswith('UNNAMED'))
+                for sample_id, df in all_data_with_pca.items()}
+
+print(f"Total neurons per sample: min={min(neuron_counts.values())}, "
+      f"max={max(neuron_counts.values())}, "
+      f"mean={np.mean(list(neuron_counts.values())):.1f}")
+print(f"Named neurons per sample: min={min(named_counts.values())}, "
+      f"max={max(named_counts.values())}, "
+      f"mean={np.mean(list(named_counts.values())):.1f}")
+
+
+all_named_ids = get_all_neuron_ids(all_data_with_pca, include_unnamed=False)
+print(f"\nTotal unique named neuron IDs: {len(all_named_ids)}")
+
+
+neuron_occurrence = {}
+for sample_id, df in all_data_with_pca.items():
+    for neuron_id in df['neuron_id']:
+        if not neuron_id.startswith('UNNAMED'):
+            neuron_occurrence[neuron_id] = neuron_occurrence.get(neuron_id, 0) + 1
+
+print(f"\nNeuron occurrence distribution:")
+print(f"  Appears in all {len(all_data_with_pca)} samples: "
+      f"{sum(1 for v in neuron_occurrence.values() if v == len(all_data_with_pca))}")
+print(f"  Appears in >50% samples: "
+      f"{sum(1 for v in neuron_occurrence.values() if v > len(all_data_with_pca)/2)}")
+print(f"  Appears in only 1 sample: "
+      f"{sum(1 for v in neuron_occurrence.values() if v == 1)}")
+
+
+sorted_neurons = sorted(neuron_occurrence.items(), key=lambda x: -x[1])
+print(f"\nMost common neurons (top 10):")
+for neuron_id, count in sorted_neurons[:10]:
+    print(f"  {neuron_id}: {count}/{len(all_data_with_pca)} samples")
+```
+
+```{python}
+print("=== Sigma Verification (Voxel Covariance) ===\n")
+
+
+all_sigma = {f'sigma({i})': [] for i in range(1, 7)}
+for sample_id, df in all_data_with_pca.items():
+    named_df = df[~df['neuron_id'].str.startswith('UNNAMED')]
+    for sigma_col in all_sigma.keys():
+        all_sigma[sigma_col].extend(named_df[sigma_col].dropna().tolist())
+
+
+print("Variance components (should be positive):")
+for i, sigma_col in enumerate(['sigma(1)', 'sigma(4)', 'sigma(6)']):
+    vals = np.array(all_sigma[sigma_col])
+    axis_name = ['x (voxel)', 'y (voxel)', 'z (voxel)'][i]
+    print(f"  {sigma_col} (Var {axis_name}): min={vals.min():.4f}, max={vals.max():.4f}, mean={vals.mean():.4f}")
+    if vals.min() < 0:
+        print(f"  WARNING: {sigma_col} has negative minimum variance")
+
+print("\nCovariance components:")
+for sigma_col in ['sigma(2)', 'sigma(3)', 'sigma(5)']:
+    vals = np.array(all_sigma[sigma_col])
+    print(f"  {sigma_col}: min={vals.min():.4f}, max={vals.max():.4f}, mean={vals.mean():.4f}")
+
+
+print("\nPositive semi-definiteness check (sample of neurons from first sample):")
+sample_df = list(all_data_with_pca.values())[0]
+sample_neurons = sample_df[~sample_df['neuron_id'].str.startswith('UNNAMED')].head(10)
+for idx, row in sample_neurons.iterrows():
+    neuron_id = row['neuron_id']
+    cov = np.array([
+        [row['sigma(1)'], row['sigma(2)'], row['sigma(3)']],
+        [row['sigma(2)'], row['sigma(4)'], row['sigma(5)']],
+        [row['sigma(3)'], row['sigma(5)'], row['sigma(6)']]
+    ])
+    eigenvalues = np.linalg.eigvalsh(cov)
+    is_psd = np.all(eigenvalues >= -1e-10)
+    status = "OK" if is_psd else "FAIL"
+    print(f"  {neuron_id}: eigenvalues=[{eigenvalues[0]:.4f}, {eigenvalues[1]:.4f}, {eigenvalues[2]:.4f}] -> {status}")
+
+
+print(f"\nSigma (sqrt of variance) magnitudes (in voxels):")
+print(f"  sqrt(sigma(1)): {np.sqrt(np.mean(all_sigma['sigma(1)'])):.2f} voxels (x direction)")
+print(f"  sqrt(sigma(4)): {np.sqrt(np.mean(all_sigma['sigma(4)'])):.2f} voxels (y direction)")
+print(f"  sqrt(sigma(6)): {np.sqrt(np.mean(all_sigma['sigma(6)'])):.2f} voxels (z direction)")
+```
+
+```{python}
+print("Verifying saved Excel file...")
+verify_df = pd.read_excel(pca_output_path, sheet_name='x_pca')
+print(f"\nSheet 'x_pca':")
+print(f"  Shape: {verify_df.shape}")
+print(f"  First column (neuron IDs): {verify_df.columns[0]}")
+print(f"  Sample columns: {list(verify_df.columns[1:6])}...")
+print(f"\nFirst few rows:")
+print(verify_df.head())
+```
+
+```{python}
+original_path = os.environ.get(
+    'NEURONID_REFERENCE_XLSX', 'Inputs/summarize_181013_modified.xlsx'
+)
+
+try:
+    original_df = pd.read_excel(original_path, sheet_name='x_pca')
+    print("=== Original Pipeline Data Format ===")
+    print(f"Shape: {original_df.shape}")
+    print(f"Columns: {list(original_df.columns[:6])}...")
+    print(f"\nFirst few rows:")
+    print(original_df.head())
+
+    print("\n=== Our Extracted Data Format ===")
+    our_df = pd.read_excel(pca_output_path, sheet_name='x_pca')
+    print(f"Shape: {our_df.shape}")
+    print(f"Columns: {list(our_df.columns[:6])}...")
+
+except Exception as e:
+    print(f"Could not load original file for comparison: {e}")
+```

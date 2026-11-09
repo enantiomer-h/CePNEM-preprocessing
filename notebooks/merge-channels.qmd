@@ -1,0 +1,143 @@
+---
+title: "Merge Channels into One"
+author: Yuxiang Huang
+date: 2025-05-13
+format:
+  pdf:
+    header-includes: |
+      \usepackage{xcolor}
+      \usepackage{fvextra}
+      \DefineVerbatimEnvironment{Highlighting}{Verbatim}{breaklines,commandchars=\\\{\}}
+    fig-pos: "H"
+toc: true
+pdf-engine: xelatex
+documentclass: bxjsarticle
+classoption: xelatex,ja=standard
+editor: visual
+indent: true
+---
+
+```{python}
+import h5py
+import numpy as np
+import glob
+import os
+
+files = glob.glob('./Outputs/000776_padding/*.h5')
+
+merged_data = {}
+
+for file_path in files:
+
+    session_id = file_path.split('sub-')[1].split('_behavior-channel')[0]
+
+    with h5py.File(file_path, 'r') as f:
+
+        data = f['data/image'][()]
+
+        if session_id not in merged_data:
+            merged_data[session_id] = [data]
+        else:
+            merged_data[session_id].append(data)
+
+output_dir = './Outputs/000776_merged_channels'
+os.makedirs(output_dir, exist_ok=True)
+for session_id, images in merged_data.items():
+    merged_image = np.concatenate(images, axis=0)
+
+
+    output_file_path = os.path.join(output_dir, f'{session_id}_merged_image.h5')
+
+
+    with h5py.File(output_file_path, 'w') as f:
+        f.create_dataset('data/image', data=merged_image)
+
+    print(f"Merging completed for session {session_id}. Output saved to '{output_file_path}'.")
+print("All sessions have been processed.")
+```
+
+```{python}
+import h5py
+import numpy as np
+import glob
+import os
+from PIL import Image
+
+files = glob.glob('./Outputs/000776_padding/*.h5')
+
+merged_data = {}
+
+for file_path in files:
+
+    session_id = file_path.split('sub-')[1].split('_behavior-channel')[0]
+
+    with h5py.File(file_path, 'r') as f:
+
+        data = f['data/image'][()]
+
+        if session_id not in merged_data:
+            merged_data[session_id] = [data]
+        else:
+            merged_data[session_id].append(data)
+
+output_dir = './Outputs/000776_overlay_images'
+os.makedirs(output_dir, exist_ok=True)
+for session_id, images in merged_data.items():
+
+    overlay_image = np.mean(images, axis=0)
+
+    overlay_image = np.clip(overlay_image, 0, 255).astype(np.uint8)
+
+    output_file_path = os.path.join(output_dir, f'{session_id}_overlay_image.png')
+
+    middle_slice = overlay_image[overlay_image.shape[0] // 2]
+    Image.fromarray(middle_slice).save(output_file_path)
+    print(f"Overlay image saved for session {session_id} to '{output_file_path}'.")
+print("All sessions have been processed.")
+```
+
+```{python}
+import h5py
+import numpy as np
+import glob
+import os
+
+
+files = glob.glob('./Outputs/000776_padding/*.h5')
+
+
+merged_data = {}
+
+
+for file_path in files:
+
+    session_id = file_path.split('sub-')[1].split('_behavior-channel')[0]
+
+    with h5py.File(file_path, 'r') as f:
+
+        data = f['data/image'][()]
+
+        if session_id not in merged_data:
+            merged_data[session_id] = [data]
+        else:
+            merged_data[session_id].append(data)
+
+
+output_dir = './Outputs/000776_overlay_h5'
+os.makedirs(output_dir, exist_ok=True)
+
+for session_id, images in merged_data.items():
+
+    overlay_image = np.sum(images, axis=0, dtype=np.uint64)
+
+
+    output_file_path = os.path.join(output_dir, f'{session_id}_overlay_image.h5')
+
+
+    with h5py.File(output_file_path, 'w') as f:
+        f.create_dataset('data/image', data=overlay_image, dtype='uint64')
+
+    print(f"Overlay image saved for session {session_id} to '{output_file_path}'.")
+
+print("All sessions have been processed.")
+```
